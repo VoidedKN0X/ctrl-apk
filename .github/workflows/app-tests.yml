@@ -1,0 +1,106 @@
+name: App tests
+
+# Reusable workflow: builds a Ctrl Linux app and runs its tests, in the same Alpine edge aarch64
+# environment its releases are built in (app-release.yml). Each app calls it from its own
+# .github/workflows/ci.yml on every push and pull request; the release job there waits for it,
+# so a failing test stops a release.
+#
+# No secrets and a read-only token: this runs the app's build scripts and tests, which may come
+# from a pull request.
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: Alpine packages the app needs to build, besides GTK 4 and libadwaita (e.g. "poppler-dev libarchive-dev")
+        type: string
+        default: ""
+      prepare:
+        description: Shell commands run in the Alpine container before building (e.g. fetching a pinned, checksummed asset)
+        type: string
+        default: ""
+      cargo-args:
+        description: Extra arguments for cargo build and cargo test (e.g. "--features maps,calls" or "--workspace")
+        type: string
+        default: ""
+      test-args:
+        description: Arguments after "--" for the test binaries (e.g. "--skip ui::" for tests that need a display)
+        type: string
+        default: ""
+
+permissions: {}
+
+env:
+  # alpine:edge (the phone runs postmarketOS edge), pinned by digest. Packages come from Alpine edge
+  # at build time, signed by Alpine, like on the phone.
+  ALPINE_IMAGE: alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83
+  # The Rust release the apps are built with (rustup checks the download's checksum).
+  RUST_VERSION: "1.100.1"
+
+jobs:
+  test:
+    # GitHub's arm64 runners: the app is built and tested natively for aarch64, no cross-compiling.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Start the Alpine edge container
+        # Actions themselves run on the Ubuntu host (JavaScript actions don't run in Alpine on arm64);
+        # every build step runs in this container, which sees the checkout as /src.
+        run: |
+          docker run -d --name alpine -v "$GITHUB_WORKSPACE:/src" -w /src \
+            -e CHATCTRL_SYSROOT=/ -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL=0 \
+            "$ALPINE_IMAGE" sleep infinity
+
+      - name: Install the build tools and libraries
+        # The same tools as the PC's cross build (scripts/aarch64-cc is clang + lld), with / as the
+        # "sysroot": CHATCTRL_SYSROOT=/ makes the app's scripts use the container's own libraries.
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          docker exec -e PACKAGES -e RUST_VERSION alpine sh -euc '
+            apk upgrade -q --no-cache
+            apk add -q --no-cache bash git curl tar zstd gcc musl-dev linux-headers clang lld llvm pkgconf \
+              gtk4.0-dev libadwaita-dev rustup $PACKAGES
+            rustup-init -y -q --profile minimal --default-toolchain "$RUST_VERSION"
+            git config --global --add safe.directory /src
+            . /root/.cargo/env && rustc --version && cat /etc/alpine-release'
+
+      - name: Prepare
+        if: inputs.prepare != ''
+        env:
+          PREPARE: ${{ inputs.prepare }}
+        run: docker exec -e PREPARE alpine sh -euc 'eval "$PREPARE"'
+
+      - name: Build (debug, warnings shown)
+        env:
+          CARGO_ARGS: ${{ inputs.cargo-args }}
+        run: |
+          docker exec -e CARGO_ARGS alpine sh -euc '. /root/.cargo/env
+            # shellcheck disable=SC2086
+            cargo build --locked $CARGO_ARGS 2>&1 | tee /tmp/build.log
+            n=$(grep -c "^warning" /tmp/build.log || true)
+            echo "Compiler warnings: $n"'
+
+      - name: Run the tests
+        # Tests that need a real server are marked #[ignore] in the code and are skipped here.
+        env:
+          CARGO_ARGS: ${{ inputs.cargo-args }}
+          TEST_ARGS: ${{ inputs.test-args }}
+        run: |
+          set -o pipefail
+          docker exec -e CARGO_ARGS -e TEST_ARGS alpine sh -euc '. /root/.cargo/env
+            # shellcheck disable=SC2086
+            cargo test --locked $CARGO_ARGS -- $TEST_ARGS' 2>&1 | tee test.log
+          # One line for the run's summary page: passed, failed, ignored over all test binaries.
+          sed 's/\x1b\[[0-9;]*m//g' test.log | awk '/^test result:/ { p += $4; f += $6; i += $8 }
+            END { printf "Tests: %d passed, %d failed, %d ignored\n", p, f, i }' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Report a failure
+        if: failure()
+        run: |
+          echo "::error title=Tests failed::The build or a test failed: see the log of the step above. A release is only made when this passes."

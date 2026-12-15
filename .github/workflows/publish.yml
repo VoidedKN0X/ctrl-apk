@@ -1,0 +1,228 @@
+name: Build and publish the repository
+
+# Builds the Ctrl apk repository with build.sh from the latest release of every app, signs it and
+# publishes it on the gh-pages branch (https://voidedkn0x.github.io/ctrl-apk).
+#
+# Runs every 30 minutes and does nothing when no app has a new release. That is how a new app
+# release reaches the repository: no token from the app repositories is needed to start it here.
+# To publish at once: gh workflow run publish.yml -R VoidedKN0X/ctrl-apk
+#
+#   build    runs build.sh: downloads the releases, checks their SHA-256 (and the GitHub build
+#            attestation of releases built by GitHub Actions), makes the packages with abuild.
+#            No secrets: it signs with a throwaway key made for this run.
+#   sign     the only job that sees the repository key (secret CTRL_APK_KEY). Runs no code from
+#            this repository, only Alpine's abuild-sign and apk: replaces the throwaway signatures
+#            with the repository key's, then checks every package and the index with apk verify.
+#   publish  attests the packages and the index and puts them on gh-pages.
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Package names to build again, even when their version exists (e.g. "docctrl filesctrl")
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  # The repository key's name (its public half is keys/<name>.pub, here and on the site).
+  KEY_NAME: ctrl-apk-20261215.rsa
+  # The throwaway key the build job signs with; the sign job replaces its signatures.
+  CI_KEY_NAME: ctrl-apk-ci-unsigned.rsa
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      built: ${{ steps.build.outputs.built }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Get the published repository
+        # Packages already published are kept as they are; build.sh only builds new versions.
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cache/site"
+          if git fetch -q --depth 1 origin gh-pages; then
+            git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/cache/site"
+          fi
+          rm -f "$RUNNER_TEMP/cache/site/index.html" "$RUNNER_TEMP/cache/site/.nojekyll"
+          ls "$RUNNER_TEMP/cache/site/aarch64" 2>/dev/null | wc -l
+
+      - name: Allow bubblewrap
+        # build.sh runs abuild in an Alpine root under bubblewrap (user namespaces, no root).
+        run: |
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          command -v bwrap >/dev/null || { sudo apt-get -qq update && sudo apt-get -qq install -y bubblewrap; }
+
+      - name: Make a throwaway signing key
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/keys"
+          openssl genrsa -out "$RUNNER_TEMP/keys/$CI_KEY_NAME" 2048 2>/dev/null
+          openssl rsa -in "$RUNNER_TEMP/keys/$CI_KEY_NAME" -pubout -out "$RUNNER_TEMP/keys/$CI_KEY_NAME.pub" 2>/dev/null
+
+      - name: Build the packages (build.sh)
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CTRL_APK_CACHE: ${{ runner.temp }}/cache
+          CTRL_APK_KEYDIR: ${{ runner.temp }}/keys
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          set -euo pipefail
+          args=()
+          for p in $REBUILD; do args+=(--rebuild "$p"); done
+          ./build.sh "${args[@]}"
+
+      - name: Collect the site
+        if: steps.build.outputs.built != '0'
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp -R "$RUNNER_TEMP/cache/site/." out/
+          cp site/index.html out/
+          cp "keys/$KEY_NAME.pub" out/
+          ls -la out out/aarch64
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.build.outputs.built != '0'
+        with:
+          name: site-unsigned
+          path: out
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    if: needs.build.outputs.built != '0'
+    runs-on: ubuntu-latest
+    container:
+      # alpine:edge, pinned: abuild-sign and apk come from Alpine itself, not from this repository.
+      image: alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: site-unsigned
+          path: site
+
+      - name: Install abuild-sign and apk
+        run: apk add -q --no-cache abuild python3 openssl
+
+      - name: Sign with the repository key
+        env:
+          CTRL_APK_KEY: ${{ secrets.CTRL_APK_KEY }}
+        run: |
+          set -eu
+          if [ -z "$CTRL_APK_KEY" ]; then
+            echo "::error::No CTRL_APK_KEY secret: refusing to publish packages that aren't signed with the repository key."
+            exit 1
+          fi
+          umask 077
+          mkdir -p /tmp/key
+          printf '%s\n' "$CTRL_APK_KEY" > "/tmp/key/$KEY_NAME"
+          trap 'rm -rf /tmp/key' EXIT
+          # A package is three gzip streams: signature, control, data. The signature covers only the
+          # control stream, so swapping it changes nothing else in the package (and the index
+          # entries, which hash the control stream, stay valid). The index is signature + index.
+          resign() {
+            python3 -I - "$1" "$CI_KEY_NAME" > /tmp/split <<'PY'
+          import sys, zlib, tarfile, io
+          path, ci = sys.argv[1], sys.argv[2]
+          data = open(path, "rb").read()
+          d = zlib.decompressobj(31)
+          first = d.decompress(data)
+          rest = d.unused_data
+          names = [m.name for m in tarfile.open(fileobj=io.BytesIO(first + b"\0" * 1024)).getmembers()]
+          if names == [".SIGN.RSA." + ci + ".pub"]:
+              if path.endswith("/APKINDEX.tar.gz"):
+                  control, tail = rest, b""
+              else:
+                  c = zlib.decompressobj(31)
+                  c.decompress(rest)
+                  tail = c.unused_data
+                  control = rest[:len(rest) - len(tail)]
+              open(path + ".control", "wb").write(control)
+              open(path + ".tail", "wb").write(tail)
+              print("throwaway")
+          elif all(n.startswith(".SIGN.") for n in names):
+              print("keep " + " ".join(names))
+          else:
+              sys.exit(path + ": no signature stream")
+          PY
+            case $(cat /tmp/split) in
+              throwaway)
+                abuild-sign -q -k "/tmp/key/$KEY_NAME" -p "$KEY_NAME.pub" "$1.control"
+                cat "$1.control" "$1.tail" > "$1"
+                rm -f "$1.control" "$1.tail"
+                echo "signed: ${1##*/}" ;;
+              *) echo "already signed: ${1##*/} ($(cat /tmp/split))" ;;
+            esac
+          }
+          for f in site/aarch64/*.apk site/aarch64/APKINDEX.tar.gz; do resign "$f"; done
+
+      - name: Check every signature
+        run: |
+          set -eu
+          # Only the repository's public key is trusted here, so anything still signed with the
+          # throwaway key (or with nothing) fails.
+          mkdir -p /tmp/trusted && cp "site/$KEY_NAME.pub" /tmp/trusted/
+          [ ! -e "site/$CI_KEY_NAME.pub" ] || { echo "::error::The throwaway key must not be published"; exit 1; }
+          apk verify --keys-dir /tmp/trusted site/aarch64/*.apk site/aarch64/APKINDEX.tar.gz
+          echo "::notice title=Signed::$(ls site/aarch64/*.apk | wc -l) packages and the index, signed with $KEY_NAME"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: site-signed
+          path: site
+          if-no-files-found: error
+          include-hidden-files: true
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # push gh-pages
+      id-token: write      # sign the build provenance attestation
+      attestations: write  # store the attestation
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: site-signed
+          path: site
+
+      - name: Attest build provenance
+        # gh attestation verify <package>.apk -R VoidedKN0X/ctrl-apk
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            site/aarch64/*.apk
+            site/aarch64/APKINDEX.tar.gz
+
+      - name: Publish on gh-pages
+        # gh-pages holds only the current files (one commit, replaced every time), like build.sh --publish.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd site
+          touch .nojekyll
+          git init -q -b gh-pages
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "Ctrl apk repository, $(date -u +%Y-%m-%d) (run $GITHUB_RUN_ID)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            push -qf "https://github.com/$GITHUB_REPOSITORY.git" gh-pages
+          echo "::notice title=Published::https://voidedkn0x.github.io/ctrl-apk"

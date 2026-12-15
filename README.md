@@ -56,9 +56,13 @@ Your settings and data (`~/.config/<app>`, `~/.local/share/<app>`, the keyring) 
 
 ## How it is built
 
-`build.sh` runs on a PC (x86_64 Linux, no root): for every app it takes the latest GitHub release, checks its SHA-256, packages it with `abuild` inside an Alpine build root under bubblewrap, signs the packages and the index with the repository key, and with `--publish` puts the result on the `gh-pages` branch, which GitHub Pages serves. The apps themselves are built from source in their own repositories.
+**Built by GitHub, not on a personal computer.** [The publish workflow](.github/workflows/publish.yml) runs every 30 minutes on GitHub Actions and runs `build.sh`: for every app it takes the latest GitHub release, checks its SHA-256 and, for releases built by GitHub Actions, the release's [build attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations), and packages it with `abuild` inside an Alpine build root. That job has no secrets: it signs with a throwaway key. A separate job that runs no code from this repository (only Alpine's `abuild-sign` and `apk`) replaces those signatures with the repository key's, which is kept as an encrypted GitHub secret, and checks every package and the index against the public key with `apk verify`. A third job attests the packages and puts them on the `gh-pages` branch, which GitHub Pages serves. Nothing is built when no app has a new release.
 
-The private signing key never leaves the maintainer's PC and is not in this repository.
+The apps are built from source by GitHub Actions in their own repositories, with [`app-tests.yml`](.github/workflows/app-tests.yml) (on every push and pull request) and [`app-release.yml`](.github/workflows/app-release.yml) (when the version in `Cargo.toml` goes up), which every app's `ci.yml` calls.
+
+**Check a download.** `gh attestation verify <package>.apk -R VoidedKN0X/ctrl-apk` proves a package was made by this repository's workflow. The workflows are checked with [zizmor](https://docs.zizmor.sh/), each job gets only the permissions it needs, and every action is pinned to a commit.
+
+`build.sh` still runs on a PC too (x86_64 Linux, no root, Alpine root under bubblewrap; `--publish` pushes to `gh-pages`), with the key in `~/.config/ctrl-apk/keys/`.
 
 ## Licence
 

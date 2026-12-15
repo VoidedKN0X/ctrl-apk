@@ -13,14 +13,18 @@
 # themselves aren't built here: each package holds the app's released aarch64 build.
 # Signing key: ~/.config/ctrl-apk/keys/<name>.rsa (private, never in this repo) and its
 # public half keys/<name>.rsa.pub.
+#
+# GitHub Actions runs it too (.github/workflows/publish.yml), with CTRL_APK_CACHE (the published
+# site goes in its site/ folder first) and CTRL_APK_KEYDIR (a throwaway key; a separate job puts
+# the repository key's signatures in its place).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-CACHE=$HOME/.cache/ctrl-apk
+CACHE=${CTRL_APK_CACHE:-$HOME/.cache/ctrl-apk}
 ROOT=$CACHE/alpine
 WORK=$CACHE/work
 SITE=$CACHE/site
-KEYDIR=$HOME/.config/ctrl-apk/keys
+KEYDIR=${CTRL_APK_KEYDIR:-$HOME/.config/ctrl-apk/keys}
 KEY=$(cd "$KEYDIR" && ls *.rsa | head -1)
 OWNER=VoidedKN0X
 PAGES_URL=https://voidedkn0x.github.io/ctrl-apk
@@ -190,8 +194,8 @@ setup_root() {
 
 mkdir -p "$WORK" "$SITE/aarch64"
 setup_root
-cp "$KEYDIR/$KEY.pub" "$ROOT/etc/apk/keys/"
-cp "$KEYDIR/$KEY.pub" "$SITE/"
+cp "$KEYDIR/$KEY.pub" "$HERE"/keys/*.rsa.pub "$ROOT/etc/apk/keys/"
+cp "$HERE"/keys/*.rsa.pub "$SITE/"
 
 built=0
 for app in $APPS; do
@@ -216,6 +220,12 @@ for app in $APPS; do
     gh release download "$tag" -R "$OWNER/$repo" -p "$tgz" -p "$tgz.sha256" -D "$d"
     (cd "$d" && [ "$(cut -d' ' -f1 "$tgz.sha256")" = "$(sha256sum "$tgz" | cut -d' ' -f1)" ]) || { echo "$pkg: checksum mismatch" >&2; exit 1; }
     rm "$d/$tgz.sha256"
+    # A release made by GitHub Actions must carry its build attestation from the app's repository
+    # (built from that repository's code by its workflow). Releases made on the PC have none.
+    if [ "$(gh release view "$tag" -R "$OWNER/$repo" --json author -q .author.login)" = "github-actions[bot]" ]; then
+        gh attestation verify "$d/$tgz" -R "$OWNER/$repo" >/dev/null || { echo "$pkg: build attestation doesn't verify" >&2; exit 1; }
+        echo "$tgz: build attestation verified"
+    fi
     case $app in Link) cp "$HERE/extras/linkctrl-firewall" "$d/" ;; Send) cp "$HERE/extras/sendctrl-firewall" "$d/" ;; esac
 
     # The libraries the programs link to, minus the ones the package brings itself.
@@ -278,6 +288,7 @@ done
 # The index, signed; rebuilt every run so it always matches the folder.
 in_alpine "cd /site/aarch64 && rm -f APKINDEX.tar.gz && apk index -q --no-warnings -d 'Ctrl apps for postmarketOS' -o APKINDEX.tar.gz *.apk && abuild-sign -q -k /keys/$KEY -p $KEY.pub APKINDEX.tar.gz"
 echo "== $built package(s) built; $(ls "$SITE"/aarch64/*.apk | wc -l) in the repository"
+[ -z "${GITHUB_OUTPUT:-}" ] || echo "built=$built" >> "$GITHUB_OUTPUT"
 
 [ "$PUBLISH" = 1 ] || exit 0
 
