@@ -263,7 +263,7 @@ for app in $APPS; do
     rm "$d/$tgz.sha256"
     # A release made by GitHub Actions must carry its build attestation: built from the app's
     # repository (-R) by the shared release workflow of this repository (--signer-workflow).
-    # (built from that repository's code by its workflow). Releases made on the PC have none.
+    # Releases made on the PC have none.
     if [ "$(gh release view "$tag" -R "$OWNER/$repo" --json author -q .author.login)" = "github-actions[bot]" ]; then
         gh attestation verify "$d/$tgz" -R "$OWNER/$repo" \
             --signer-workflow "$OWNER/ctrl-apk/.github/workflows/app-release.yml" >/dev/null || { echo "$pkg: build attestation doesn't verify" >&2; exit 1; }
