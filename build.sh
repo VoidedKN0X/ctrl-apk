@@ -8,6 +8,12 @@
 #   ./build.sh --publish       build what's new, then publish
 #   ./build.sh --rebuild NAME  build NAME (e.g. filesctrl) again, also when its version exists
 #
+# Every package also installs the app's AppStream metainfo (data/com.vknxworks.<App>Ctrl.metainfo.xml
+# from the release, or from the app repository for releases made before it shipped one), with its
+# <releases> refreshed from the GitHub releases up to the packaged version. From all of them the
+# ctrl-appstream package is made: the AppStream catalog of the repository (with <pkgname> and
+# icons), which GNOME Software reads to list the Ctrl apps that aren't installed yet.
+#
 # Runs on an x86_64 Linux PC without root: the packages are made by abuild inside an Alpine
 # root (in ~/.cache/ctrl-apk/alpine, set up on the first run) under bubblewrap. The apps
 # themselves aren't built here: each package holds the app's released aarch64 build.
@@ -42,7 +48,7 @@ done
 # ------------------------------------------------------------------ the apps
 
 # App (repo <App>Ctrl-Linux) and its package name.
-APPS_ALL="Ad Arr Ask Bin Camera Chat Clock Cord Crafty Date Doc Files Flux Frigate Gallery Home Immich
+APPS_ALL="Ad Arr Ask Auth Bin Camera Chat Clock Cord Crafty Date Doc Files Flux Frigate Gallery Home Immich
 Jelly Lijn Link Lumen Mail Maps Memo Navi Ntfy Paper Print Prox Recorder Red Reel Ride Seerr Send
 Sky Sum Synapse Tapo True Tube Vault Wrt"
 APPS=${CTRL_APPS:-$APPS_ALL}
@@ -59,6 +65,7 @@ runtime_deps() {
     local base="gnome-keyring"
     case $1 in
         Arr|Immich) echo "$base gst-plugins-good" ;;
+        Auth) echo "$base libcamera-ipa" ;;
         Camera) echo "$base libcamera-ipa gst-plugins-base gst-plugins-good gst-plugins-bad" ;;
         Chat) echo "$base gst-plugins-good gst-plugins-bad" ;;
         Clock) echo "$base gst-plugins-base gst-plugins-good wireplumber feedbackd" ;;
@@ -191,12 +198,36 @@ setup_root() {
     # them), and apk can't run them under bubblewrap on GitHub's Ubuntu runners.
     in_alpine 'apk add -q --no-scripts abuild pax-utils zstd tar'
 }
+# appstreamcli (validate, compose) for the metainfo and the catalog: Alpine's in the build root, or
+# this machine's when Alpine's can't be installed (edge is sometimes mid-rebuild). Without either,
+# metainfo is packaged unchecked and the published catalog package is kept as it is.
+AS_IN_ROOT=0 AS_OK=1 AS_PNG=""
+ensure_appstream() {
+    if [ -x "$ROOT/usr/bin/appstreamcli" ] && [ -e "$ROOT/usr/lib/libappstream-compose.so.0" ] ||
+        in_alpine 'apk add -U -q appstream appstream-compose' >/dev/null 2>&1; then
+        AS_IN_ROOT=1 AS_PNG=--image-format=png
+    elif command -v appstreamcli >/dev/null && appstreamcli compose --help >/dev/null 2>&1; then
+        echo "(Alpine's appstreamcli can't be installed now; using this machine's)"
+        # newer composers write JPEG XL icons unless told otherwise; older ones only know PNG
+        ! appstreamcli compose --help 2>&1 | grep -q -- --image-format || AS_PNG=--image-format=png
+    else
+        AS_OK=0
+        echo "WARNING: no appstreamcli with compose (Alpine's can't be installed now): metainfo not checked, catalog not updated" >&2
+    fi
+}
+# asc DIR ARGS: appstreamcli ARGS, run in $WORK/DIR (relative paths only)
+asc() {
+    local dir=$1; shift
+    if [ "$AS_IN_ROOT" = 1 ]; then in_alpine "cd /work/$dir && appstreamcli $*"; else (cd "$WORK/$dir" && eval "appstreamcli $*"); fi
+}
 
 # ------------------------------------------------------------------ build
 
 mkdir -p "$WORK" "$SITE/aarch64"
 setup_root
-cp "$KEYDIR/$KEY.pub" "$HERE"/keys/*.rsa.pub "$ROOT/etc/apk/keys/"
+ensure_appstream
+cp "$KEYDIR/$KEY.pub" "$ROOT/etc/apk/keys/"   # separate cp: on the PC both have the same name
+cp "$HERE"/keys/*.rsa.pub "$ROOT/etc/apk/keys/"
 cp "$HERE"/keys/*.rsa.pub "$SITE/"
 
 built=0
@@ -230,6 +261,20 @@ for app in $APPS; do
     fi
     case $app in Link) cp "$HERE/extras/linkctrl-firewall" "$d/" ;; Send) cp "$HERE/extras/sendctrl-firewall" "$d/" ;; esac
 
+    # AppStream metainfo: from the release, else from the app repository; releases refreshed.
+    mi=com.vknxworks.${app}Ctrl.metainfo.xml
+    if tar -tzf "$d/$tgz" | grep -qx "$repo-$ver-aarch64-alpine/$mi"; then
+        tar -xzOf "$d/$tgz" "$repo-$ver-aarch64-alpine/$mi" > "$d/$mi"
+    else
+        gh api -H "Accept: application/vnd.github.raw" "repos/$OWNER/$repo/contents/data/$mi" > "$d/$mi" 2>/dev/null || rm -f "$d/$mi"
+    fi
+    if [ -s "$d/$mi" ]; then
+        gh api "repos/$OWNER/$repo/releases?per_page=100" | python3 -I "$HERE/appstream.py" releases "$d/$mi" "$ver" "https://github.com/$OWNER/$repo"
+        [ "$AS_OK" = 0 ] || asc "$pkg" validate --no-net --no-color "$mi" ">/dev/null" || { asc "$pkg" validate --no-net "$mi"; echo "$pkg: metainfo not valid" >&2; exit 1; }
+    else
+        rm -f "$d/$mi"; echo "$pkg: no AppStream metainfo" >&2
+    fi
+
     # The libraries the programs link to, minus the ones the package brings itself.
     mkdir -p "$d/scan" && tar -xzf "$d/$tgz" -C "$d/scan" --no-same-owner
     if [ "$app" = Chat ]; then
@@ -253,7 +298,7 @@ pkgdesc="${app}Ctrl: $desc"
 url="https://github.com/$OWNER/$repo"
 arch="aarch64"
 license="GPL-3.0-only"
-depends="$(runtime_deps "$app") $sodeps"
+depends="ctrl-appstream $(runtime_deps "$app") $sodeps"
 options="!check !strip !tracedeps !fhs"
 $scripts
 source="$tgz"
@@ -267,25 +312,94 @@ package() {
 	install -Dm644 com.vknxworks.${app}Ctrl.png "\$pkgdir"/usr/share/icons/hicolor/256x256/apps/com.vknxworks.${app}Ctrl.png
 	install -Dm644 LICENSE "\$pkgdir"/usr/share/licenses/\$pkgname/LICENSE
 EOF
+        [ ! -e "$d/$mi" ] || echo "	install -Dm644 \"\$startdir\"/$mi \"\$pkgdir\"/usr/share/metainfo/$mi"
         extra_package "$app"
         echo "}"
         echo "sha512sums=\"$(cd "$d" && sha512sum "$tgz")"
-        for s in "$d"/*.post-install "$d"/*.post-upgrade "$d"/*.pre-deinstall "$d"/*-firewall; do
+        for s in "$d"/*.post-install "$d"/*.post-upgrade "$d"/*.pre-deinstall "$d"/*-firewall "$d"/*.metainfo.xml; do
             [ -e "$s" ] && (cd "$d" && sha512sum "$(basename "$s")")
         done
         echo "\""
     } > "$d/APKBUILD"
-    if [ -n "$scripts" ] || [ "$app" = Link ] || [ "$app" = Send ]; then
-        # local files go in source= too
-        extra=""; for s in "$d"/*.post-install "$d"/*.post-upgrade "$d"/*.pre-deinstall "$d"/*-firewall; do [ ! -e "$s" ] || extra="$extra $(basename "$s")"; done
-        sed -i "s#^source=\"$tgz\"#source=\"$tgz $extra\"#" "$d/APKBUILD"
-    fi
+    # local files go in source= too
+    extra=""; for s in "$d"/*.post-install "$d"/*.post-upgrade "$d"/*.pre-deinstall "$d"/*-firewall "$d"/*.metainfo.xml; do [ ! -e "$s" ] || extra="$extra $(basename "$s")"; done
+    [ -z "$extra" ] || sed -i "s#^source=\"$tgz\"#source=\"$tgz$extra\"#" "$d/APKBUILD"
     in_alpine "cd /work/$pkg && abuild -F -d -P /work/out >/dev/null 2>abuild.log || { tail -20 abuild.log; exit 1; }"
     rm -f "$SITE/aarch64/$pkg"-[0-9]*.apk
     mv "$WORK/out/work/aarch64/$pkg-$ver-r$rel.apk" "$SITE/aarch64/"
     rm -rf "$WORK/out" "$d"
     built=$((built + 1))
 done
+
+# ------------------------------------------------------------------ the AppStream catalog
+# ctrl-appstream: the catalog of every app in the repository, made by appstreamcli compose from the
+# packages' own metainfo, desktop entries and icons, with <pkgname> added. It installs to
+# /usr/share/swcatalog (xml/ctrl-apk.xml.gz, icons/ctrl-apk/<size>/), where GNOME Software reads it;
+# its apk plugin then installs the app's package. A new version only when the catalog changed.
+as=$WORK/appstream
+rm -rf "$as" && mkdir -p "$as/units"
+if [ "$AS_OK" = 1 ]; then
+pairs=""
+for f in "$SITE"/aarch64/*.apk; do
+    p=$(basename "$f" | sed -E 's/-[0-9][^-]*-r[0-9]+\.apk$//')
+    [ "$p" = ctrl-appstream ] && continue
+    mkdir -p "$as/units/$p"
+    tar -xzf "$f" -C "$as/units/$p" --no-same-owner --wildcards 'usr/share/metainfo/*' 'usr/share/applications/*' 'usr/share/icons/*' 2>/dev/null || true
+    for m in "$as/units/$p"/usr/share/metainfo/*.metainfo.xml; do
+        [ -e "$m" ] && pairs="$pairs $(basename "$m" .metainfo.xml)=$p"
+    done
+done
+asc appstream compose --no-color --no-net --origin=ctrl-apk $AS_PNG --result-root=out --hints-dir=hints "units/*" ">compose.log 2>&1" || { cat "$as/compose.log"; exit 1; }
+cat_xml=$as/out/usr/share/swcatalog/xml/ctrl-apk.xml
+gunzip -f "$cat_xml.gz"
+python3 -I "$HERE/appstream.py" pkgnames "$cat_xml" ctrl-apk $pairs
+grep -c '<component ' "$cat_xml" | xargs -I{} echo "== AppStream catalog: {} apps"
+grep -E '^ *[EW]:' "$as/compose.log" >&2 || true   # compose's errors and warnings, if any
+# Compared with the catalog in the published package (so it also works on a fresh CI machine).
+catsum() { (zcat -f "$1/xml/ctrl-apk.xml"*; cd "$1" && find icons -type f | sort | xargs sha256sum) | sha256sum | cut -c1-64; }
+sum=$(catsum "$as/out/usr/share/swcatalog")
+old=$(ls "$SITE"/aarch64/ctrl-appstream-*.apk 2>/dev/null | head -1 || true)
+oldsum=""
+if [ -n "$old" ]; then
+    mkdir -p "$as/old" && tar -xzf "$old" -C "$as/old" --no-same-owner usr 2>/dev/null || true
+    [ ! -d "$as/old/usr/share/swcatalog" ] || oldsum=$(catsum "$as/old/usr/share/swcatalog")
+fi
+if [ "$oldsum" != "$sum" ]; then
+    gzip -9n "$cat_xml"
+    tar -czf "$as/ctrl-appstream.tar.gz" -C "$as/out/usr/share" swcatalog
+    av=$(date -u +%Y%m%d) ar=0
+    if [ -n "$old" ] && [[ $(basename "$old") == ctrl-appstream-$av-r* ]]; then
+        ar=$(( $(basename "$old" .apk | sed 's/.*-r//') + 1 ))
+    fi
+    mkdir -p "$as/pkg" && mv "$as/ctrl-appstream.tar.gz" "$as/pkg/"
+    cat > "$as/pkg/APKBUILD" <<EOF
+# Generated by ctrl-apk/build.sh: the AppStream catalog of the Ctrl apk repository.
+pkgname=ctrl-appstream
+pkgver=$av
+pkgrel=$ar
+pkgdesc="AppStream catalog of the Ctrl apps, so GNOME Software lists them"
+url="https://github.com/$OWNER/ctrl-apk"
+arch="noarch"
+license="CC0-1.0"
+options="!check !strip !tracedeps"
+source="ctrl-appstream.tar.gz"
+package() {
+	mkdir -p "\$pkgdir"/usr/share
+	cp -R "\$srcdir"/swcatalog "\$pkgdir"/usr/share/
+	find "\$pkgdir" -type d -exec chmod 755 {} +
+	find "\$pkgdir" -type f -exec chmod 644 {} +
+}
+sha512sums="$(cd "$as/pkg" && sha512sum ctrl-appstream.tar.gz)"
+EOF
+    in_alpine "cd /work/appstream/pkg && CARCH=aarch64 abuild -F -d -P /work/out >/dev/null 2>abuild.log || { tail -20 abuild.log; exit 1; }"
+    rm -f "$SITE"/aarch64/ctrl-appstream-*.apk
+    mv "$WORK"/out/appstream/aarch64/ctrl-appstream-$av-r$ar.apk "$SITE/aarch64/"
+    rm -rf "$WORK/out"
+    echo "== ctrl-appstream $av-r$ar"
+    built=$((built + 1))
+fi
+fi
+rm -rf "$as"
 
 # The index, signed; rebuilt every run so it always matches the folder.
 in_alpine "cd /site/aarch64 && rm -f APKINDEX.tar.gz && apk index -q --no-warnings -d 'Ctrl apps for postmarketOS' -o APKINDEX.tar.gz *.apk && abuild-sign -q -k /keys/$KEY -p $KEY.pub APKINDEX.tar.gz"
