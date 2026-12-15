@@ -16,7 +16,7 @@ name: Build and publish the repository
 #   publish  attests the packages and the index and puts them on gh-pages.
 on:
   schedule:
-    - cron: "7,37 * * * *"
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       rebuild:
