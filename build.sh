@@ -1,0 +1,297 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+# build.sh: builds the Ctrl apk repository from the latest GitHub release of every public
+# VoidedKN0X/<App>Ctrl-Linux app, signs it, and (with --publish) puts it on the gh-pages branch,
+# which GitHub Pages serves at https://voidedkn0x.github.io/ctrl-apk/.
+#
+#   ./build.sh                 build what's new (a package is only built once per version)
+#   ./build.sh --publish       build what's new, then publish
+#   ./build.sh --rebuild NAME  build NAME (e.g. filesctrl) again, also when its version exists
+#
+# Runs on an x86_64 Linux PC without root: the packages are made by abuild inside an Alpine
+# root (in ~/.cache/ctrl-apk/alpine, set up on the first run) under bubblewrap. The apps
+# themselves aren't built here: each package holds the app's released aarch64 build.
+# Signing key: ~/.config/ctrl-apk/keys/<name>.rsa (private, never in this repo) and its
+# public half keys/<name>.rsa.pub.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+CACHE=$HOME/.cache/ctrl-apk
+ROOT=$CACHE/alpine
+WORK=$CACHE/work
+SITE=$CACHE/site
+KEYDIR=$HOME/.config/ctrl-apk/keys
+KEY=$(cd "$KEYDIR" && ls *.rsa | head -1)
+OWNER=VoidedKN0X
+PAGES_URL=https://voidedkn0x.github.io/ctrl-apk
+
+PUBLISH=0 REBUILD=""
+while [ $# -gt 0 ]; do
+    case $1 in
+        --publish) PUBLISH=1 ;;
+        --rebuild) REBUILD="$REBUILD ${2:?}"; shift ;;
+        *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+    shift
+done
+
+# ------------------------------------------------------------------ the apps
+
+# App (repo <App>Ctrl-Linux) and its package name.
+APPS_ALL="Ad Arr Ask Bin Camera Chat Clock Cord Crafty Date Doc Files Flux Frigate Gallery Home Immich
+Jelly Lijn Link Lumen Mail Maps Memo Navi Ntfy Paper Print Prox Recorder Red Reel Ride Seerr Send
+Sky Sum Synapse Tapo True Tube Vault Wrt"
+APPS=${CTRL_APPS:-$APPS_ALL}
+pkgname_of() {
+    case $1 in
+        Camera) echo "${CAMERA_PKG:-}" ;;   # Alpine already has a different package called cameractrl
+        *) echo "$1ctrl" | tr A-Z a-z ;;
+    esac
+}
+
+# What an app needs besides the libraries its programs link to (those are found by scanelf):
+# plugins, services and helpers that are loaded or started at run time.
+runtime_deps() {
+    local base="gnome-keyring"
+    case $1 in
+        Arr|Immich) echo "$base gst-plugins-good" ;;
+        Camera) echo "$base libcamera-ipa gst-plugins-base gst-plugins-good gst-plugins-bad" ;;
+        Chat) echo "$base gst-plugins-good gst-plugins-bad" ;;
+        Clock) echo "$base gst-plugins-base gst-plugins-good wireplumber feedbackd" ;;
+        Cord) echo "$base gst-plugins-good gst-libav" ;;
+        Date) echo "$base evolution-data-server" ;;
+        Files) echo "$base gvfs gvfs-smb gvfs-dav gvfs-mtp glycin-loaders-all gst-plugins-base gst-plugins-good" ;;
+        Frigate) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4" ;;
+        Gallery) echo "$base glycin-loaders-all gst-plugins-base gst-plugins-good gst-plugins-rs-gtk4 gst-libav" ;;
+        Jelly) echo "$base gst-plugins-good gst-plugins-bad gst-libav" ;;
+        Lijn|Sky) echo "$base geoclue" ;;
+        Link) echo "$base wl-clipboard" ;;
+        Lumen) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly" ;;
+        Maps) echo "$base geoclue espeak-ng" ;;
+        Memo) echo "$base gst-plugins-base gst-plugins-good" ;;
+        Navi) echo "$base gst-plugins-base gst-plugins-good gst-libav" ;;
+        Paper) echo "$base gst-plugins-good gst-plugins-bad gst-plugin-pipewire" ;;
+        Print) echo "$base gst-plugins-base gst-plugins-good gst-plugins-rs-gtk4 gst-plugin-pipewire gst-libav" ;;
+        Recorder) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav gst-plugin-pipewire" ;;
+        Red) echo "$base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4" ;;
+        Reel) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav gst-plugins-rs-gtk4" ;;
+        Ride) echo "$base gst-plugins-base" ;;
+        Tube) echo "$base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4 gst-plugins-rs-dav1d" ;;
+        *) echo "$base" ;;
+    esac
+}
+
+# Extra package() lines for the apps that ship more than a program, an app-grid entry and an icon.
+# $1 app; runs inside the APKBUILD's package(), in the unpacked release folder.
+extra_package() {
+    case $1 in
+        Chat) cat <<'EOF'
+	mkdir -p "$pkgdir"/usr/share/chatctrl "$pkgdir"/opt/chatctrl
+	cp -R element-call "$pkgdir"/usr/share/chatctrl/element-call
+	zstd -dc chatctrl-webkit-aarch64.tar.zst | tar -xf - -C "$pkgdir"/opt/chatctrl --no-same-owner
+	install -Dm644 -t "$pkgdir"/usr/share/licenses/$pkgname licenses/*
+EOF
+        ;;
+        Clock) cat <<'EOF'
+	install -Dm755 wake/clockctrl-wake "$pkgdir"/usr/libexec/clockctrl-wake
+	sed -e 's#@STATE@#/home/%i/.local/state/clockctrl#' -e 's#^Unit=clockctrl-wake.service#Unit=clockctrl-wake@%i.service#' \
+		-e 's#^\# next alarm. Installed by install.sh.*#\# next alarm. From the clockctrl package: one instance per user, clockctrl-wake@USER.path.#' \
+		-e '/^\# Installed by install.sh/d' -e '/removed by install.sh/d' \
+		wake/clockctrl-wake.path.in > clockctrl-wake@.path
+	sed -e 's#^ExecStart=.*#ExecStart=/usr/libexec/clockctrl-wake --user %i#' wake/clockctrl-wake.service.in > clockctrl-wake@.service
+	install -Dm644 -t "$pkgdir"/usr/lib/systemd/system clockctrl-wake@.path clockctrl-wake@.service
+EOF
+        ;;
+        Flux) cat <<'EOF'
+	install -Dm755 fluxctrl-call "$pkgdir"/usr/bin/fluxctrl-call
+	install -Dm644 -t "$pkgdir"/usr/share/licenses/$pkgname licenses/*
+EOF
+        ;;
+        Link) cat <<'EOF'
+	install -Dm755 "$startdir"/linkctrl-firewall "$pkgdir"/usr/bin/linkctrl-firewall
+EOF
+        ;;
+        Lumen) cat <<'EOF'
+	install -Dm644 -t "$pkgdir"/usr/share/lumenctrl/models models/*
+EOF
+        ;;
+        Ntfy) cat <<'EOF'
+	install -Dm755 ntfyctrld "$pkgdir"/usr/bin/ntfyctrld
+	sed 's#^ExecStart=.*#ExecStart=/usr/bin/ntfyctrld#' ntfyctrl.service > ntfyctrl.service.pkg
+	install -Dm644 ntfyctrl.service.pkg "$pkgdir"/usr/lib/systemd/user/ntfyctrl.service
+EOF
+        ;;
+        Recorder) cat <<'EOF'
+	install -Dm644 LICENSE-whisper.cpp "$pkgdir"/usr/share/licenses/$pkgname/LICENSE-whisper.cpp
+EOF
+        ;;
+        Send) cat <<'EOF'
+	install -Dm755 "$startdir"/sendctrl-firewall "$pkgdir"/usr/bin/sendctrl-firewall
+EOF
+        ;;
+    esac
+}
+
+# apk install scripts (only ClockCtrl's wake helper has any).
+install_scripts() {
+    [ "$1" = Clock ] || return 0
+    cat > "$2/$3.post-install" <<'EOF'
+#!/bin/sh
+# Switch on ClockCtrl's wake helper (wakes the phone from suspend for alarms) for every person
+# with a home in /home. It only reads the time ClockCtrl writes to ~/.local/state/clockctrl/wake-at.
+[ -d /run/systemd/system ] || exit 0
+systemctl daemon-reload 2>/dev/null
+getent passwd | while IFS=: read -r u _ uid _ _ home _; do
+	[ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ "$home" = "/home/$u" ] || continue
+	systemctl enable --now "clockctrl-wake@$u.path" >/dev/null 2>&1 || true
+done
+exit 0
+EOF
+    cat > "$2/$3.pre-deinstall" <<'EOF'
+#!/bin/sh
+[ -d /run/systemd/system ] || exit 0
+for f in /etc/systemd/system/paths.target.wants/clockctrl-wake@*.path; do
+	[ -e "$f" ] || continue
+	systemctl disable --now "$(basename "$f")" >/dev/null 2>&1 || true
+done
+systemctl stop clockctrl-wakeup.timer 2>/dev/null || true
+exit 0
+EOF
+    cp "$2/$3.post-install" "$2/$3.post-upgrade"
+    echo "install=\"\$pkgname.post-install \$pkgname.post-upgrade \$pkgname.pre-deinstall\""
+}
+
+# ------------------------------------------------------------------ the build root
+
+in_alpine() {
+    bwrap --unshare-user --uid 0 --gid 0 --bind "$ROOT" / --dev /dev --proc /proc --tmpfs /tmp \
+        --ro-bind /etc/resolv.conf /etc/resolv.conf --bind "$WORK" /work --bind "$SITE" /site \
+        --ro-bind "$KEYDIR" /keys \
+        --setenv PATH /usr/sbin:/usr/bin:/sbin:/bin --setenv HOME /root --setenv CARCH aarch64 \
+        --setenv TAR_OPTIONS --no-same-owner --setenv PACKAGER "VKNXWorks <noreply@github.com>" \
+        --setenv PACKAGER_PRIVKEY "/keys/$KEY" --chdir /work /bin/sh -c "$*"
+}
+
+setup_root() {
+    [ -x "$ROOT/usr/bin/abuild" ] && return 0
+    echo "== Setting up the Alpine build root"
+    local mirror=https://dl-cdn.alpinelinux.org/alpine/edge/releases/x86_64 v
+    v=$(curl -fsS $mirror/latest-releases.yaml | sed -n 's/^ *file: \(alpine-minirootfs-.*\)/\1/p' | head -1)
+    mkdir -p "$ROOT"
+    curl -fsS -o "$CACHE/$v" "$mirror/$v"
+    (cd "$CACHE" && curl -fsS "$mirror/$v.sha256" | sha256sum -c -)
+    tar -xzf "$CACHE/$v" -C "$ROOT" && rm "$CACHE/$v"
+    printf 'https://dl-cdn.alpinelinux.org/alpine/edge/main\nhttps://dl-cdn.alpinelinux.org/alpine/edge/community\n' > "$ROOT/etc/apk/repositories"
+    mkdir -p "$WORK" "$SITE"
+    in_alpine 'apk add -q abuild pax-utils zstd tar'
+}
+
+# ------------------------------------------------------------------ build
+
+mkdir -p "$WORK" "$SITE/aarch64"
+setup_root
+cp "$KEYDIR/$KEY.pub" "$ROOT/etc/apk/keys/"
+cp "$KEYDIR/$KEY.pub" "$SITE/"
+
+built=0
+for app in $APPS; do
+    repo=${app}Ctrl-Linux
+    pkg=$(pkgname_of "$app")
+    [ -n "$pkg" ] || { echo "${app}Ctrl: no package name yet, skipped" >&2; continue; }
+    tag=$(gh release view -R "$OWNER/$repo" --json tagName -q .tagName) || { echo "$repo: no release, skipped" >&2; continue; }
+    ver=${tag#v}
+    rel=0
+    [ ! -f "$HERE/pkgrel.conf" ] || rel=$(awk -v p="$pkg" -v v="$ver" '$1==p && $2==v {print $3}' "$HERE/pkgrel.conf" | tail -1)
+    rel=${rel:-0}
+    apkfile="$SITE/aarch64/$pkg-$ver-r$rel.apk"
+    if [ -f "$apkfile" ] && [[ " $REBUILD " != *" $pkg "* ]]; then continue; fi
+
+    echo "== $pkg $ver-r$rel"
+    d=$WORK/$pkg
+    rm -rf "$d" && mkdir -p "$d"
+    tgz=$repo-$ver-aarch64-alpine.tar.gz
+    gh release download "$tag" -R "$OWNER/$repo" -p "$tgz" -p "$tgz.sha256" -D "$d"
+    (cd "$d" && [ "$(cut -d' ' -f1 "$tgz.sha256")" = "$(sha256sum "$tgz" | cut -d' ' -f1)" ]) || { echo "$pkg: checksum mismatch" >&2; exit 1; }
+    rm "$d/$tgz.sha256"
+    case $app in Link) cp "$HERE/extras/linkctrl-firewall" "$d/" ;; Send) cp "$HERE/extras/sendctrl-firewall" "$d/" ;; esac
+
+    # The libraries the programs link to, minus the ones the package brings itself.
+    mkdir -p "$d/scan" && tar -xzf "$d/$tgz" -C "$d/scan" --no-same-owner
+    if [ "$app" = Chat ]; then
+        mkdir -p "$d/scan/webkit" && zstd -qdc "$d/scan/$repo-$ver-aarch64-alpine/chatctrl-webkit-aarch64.tar.zst" | tar -xf - -C "$d/scan/webkit"
+    fi
+    sodeps=$(in_alpine "cd /work/$pkg/scan && scanelf -RBnq . | awk '{print \$1}' | tr ',' '\n' | grep . | sort -u > needed; { echo '#'; scanelf -RBSq . | awk '{print \$1}'; find . -type f -name '*.so*' -exec basename {} \\; ; } | grep . | sort -u > own; grep -vxFf own needed | sed 's/^/so:/' | tr '\n' ' '")
+    rm -rf "$d/scan"
+
+    main=$(tar -tzf "$d/$tgz" | grep -E "/com\.vknxworks\.${app}Ctrl\.desktop$" | head -1)
+    bin=$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' <(tar -xzOf "$d/$tgz" "$main") | head -1)
+    desc=$(sed -n 's/^Comment=//p' <(tar -xzOf "$d/$tgz" "$main") | head -1)
+    scripts=$(install_scripts "$app" "$d" "$pkg")
+    {
+        cat <<EOF
+# Generated by ctrl-apk/build.sh from the ${app}Ctrl for Linux $ver release.
+pkgname=$pkg
+pkgver=$ver
+pkgrel=$rel
+pkgdesc="${app}Ctrl: ${desc//\"/\\\"}"
+url="https://github.com/$OWNER/$repo"
+arch="aarch64"
+license="GPL-3.0-only"
+depends="$(runtime_deps "$app") $sodeps"
+options="!check !strip !tracedeps !fhs"
+$scripts
+source="$tgz"
+builddir="\$srcdir/$repo-$ver-aarch64-alpine"
+package() {
+	install -Dm755 $bin "\$pkgdir"/usr/bin/$bin
+	for f in com.vknxworks.*.desktop; do
+		sed "s#^Exec=$bin#Exec=/usr/bin/$bin#; s#^TryExec=$bin#TryExec=/usr/bin/$bin#" "\$f" > "\$f.pkg"
+		install -Dm644 "\$f.pkg" "\$pkgdir"/usr/share/applications/"\$f"
+	done
+	install -Dm644 com.vknxworks.${app}Ctrl.png "\$pkgdir"/usr/share/icons/hicolor/256x256/apps/com.vknxworks.${app}Ctrl.png
+	install -Dm644 LICENSE "\$pkgdir"/usr/share/licenses/\$pkgname/LICENSE
+EOF
+        extra_package "$app"
+        echo "}"
+        echo "sha512sums=\"$(cd "$d" && sha512sum "$tgz")"
+        for s in "$d"/*.post-install "$d"/*.post-upgrade "$d"/*.pre-deinstall "$d"/*-firewall; do
+            [ -e "$s" ] && (cd "$d" && sha512sum "$(basename "$s")")
+        done
+        echo "\""
+    } > "$d/APKBUILD"
+    if [ -n "$scripts" ] || [ "$app" = Link ] || [ "$app" = Send ]; then
+        # local files go in source= too
+        extra=""; for s in "$d"/*.post-install "$d"/*.post-upgrade "$d"/*.pre-deinstall "$d"/*-firewall; do [ ! -e "$s" ] || extra="$extra $(basename "$s")"; done
+        sed -i "s#^source=\"$tgz\"#source=\"$tgz $extra\"#" "$d/APKBUILD"
+    fi
+    in_alpine "cd /work/$pkg && abuild -F -d -P /work/out >/dev/null 2>abuild.log || { tail -20 abuild.log; exit 1; }"
+    rm -f "$SITE/aarch64/$pkg"-[0-9]*.apk
+    mv "$WORK/out/work/aarch64/$pkg-$ver-r$rel.apk" "$SITE/aarch64/"
+    rm -rf "$WORK/out" "$d"
+    built=$((built + 1))
+done
+
+# The index, signed; rebuilt every run so it always matches the folder.
+in_alpine "cd /site/aarch64 && rm -f APKINDEX.tar.gz && apk index -q --no-warnings -d 'Ctrl apps for postmarketOS' -o APKINDEX.tar.gz *.apk && abuild-sign -q -k /keys/$KEY -p $KEY.pub APKINDEX.tar.gz"
+echo "== $built package(s) built; $(ls "$SITE"/aarch64/*.apk | wc -l) in the repository"
+
+[ "$PUBLISH" = 1 ] || exit 0
+
+# ------------------------------------------------------------------ publish
+# gh-pages holds only the current files (one commit, replaced every time), so the repository's
+# history doesn't grow with every old package.
+echo "== Publishing to $PAGES_URL"
+pub=$CACHE/publish
+rm -rf "$pub" && mkdir -p "$pub"
+cp -R "$SITE"/. "$pub"/
+cp "$HERE/site/index.html" "$pub/" 2>/dev/null || true
+touch "$pub/.nojekyll"
+(
+    cd "$pub"
+    git init -q -b gh-pages
+    git add -A
+    git commit -qm "Ctrl apk repository, $(date -u +%Y-%m-%d)"
+    git push -qf "https://github.com/$OWNER/ctrl-apk.git" gh-pages
+)
+rm -rf "$pub"
+echo "== Published"

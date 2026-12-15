@@ -1,0 +1,65 @@
+# Ctrl apps for postmarketOS (apk repository)
+
+**The Ctrl series' Linux phone apps as signed apk packages, so you install and update them with `apk` like any other app.**
+
+The packages hold the same aarch64 builds as each app's GitHub release (`VoidedKN0X/<App>Ctrl-Linux`), installed system-wide in `/usr`. `apk upgrade` (or GNOME Software's update page) then keeps them up to date together with the rest of the system.
+
+For postmarketOS / Alpine edge on 64-bit ARM phones (aarch64), with Phosh.
+
+## Add the repository to your phone
+
+Once, in a terminal on the phone:
+
+```sh
+# 1. Trust the repository's signing key
+sudo wget -O /etc/apk/keys/ctrl-apk-20261215.rsa.pub https://voidedkn0x.github.io/ctrl-apk/ctrl-apk-20261215.rsa.pub
+# 2. Add the repository
+echo "https://voidedkn0x.github.io/ctrl-apk" | sudo tee -a /etc/apk/repositories
+# 3. Read it
+sudo apk update
+```
+
+Check the key before trusting it: its SHA-256 is
+`507006e1249ebca038d0ce6562b9aba120b4163e2dd911d864280a8d43cdf86f`
+(`sha256sum /etc/apk/keys/ctrl-apk-20261215.rsa.pub`), the same as [`keys/ctrl-apk-20261215.rsa.pub`](keys/ctrl-apk-20261215.rsa.pub) in this repository.
+
+## Install, update and remove apps
+
+```sh
+sudo apk add filesctrl docctrl clockctrl   # install
+sudo apk upgrade                           # update everything, Ctrl apps included
+sudo apk del docctrl                       # remove (your settings and data stay in your home folder)
+apk search -d ctrl                         # list the Ctrl apps
+```
+
+Every app's package name is its name in lower case: `adctrl`, `arrctrl`, `askctrl`, `binctrl`, `chatctrl`, `clockctrl`, `cordctrl`, `craftyctrl`, `datectrl`, `docctrl`, `filesctrl`, `fluxctrl`, `frigatectrl`, `galleryctrl`, `homectrl`, `immichctrl`, `jellyctrl`, `lijnctrl`, `linkctrl`, `lumenctrl`, `mailctrl`, `mapsctrl`, `memoctrl`, `navictrl`, `ntfyctrl`, `paperctrl`, `printctrl`, `proxctrl`, `recorderctrl`, `redctrl`, `reelctrl`, `ridectrl`, `seerrctrl`, `sendctrl`, `skyctrl`, `sumctrl`, `synapsectrl`, `tapoctrl`, `truectrl`, `tubectrl`, `vaultctrl`, `wrtctrl`. CameraCtrl isn't in the repository yet: Alpine already has a different package called `cameractrl`.
+
+Each package depends on exactly what its app needs: the libraries its programs link to (found when the package is built) and the plugins and services it uses at run time (GStreamer plugins, gvfs backends, the keyring), so `apk add` brings in anything that's missing.
+
+## What some packages add
+
+- **chatctrl** puts its call engine (WebKitGTK with WebRTC) in `/opt/chatctrl/webkit` and Element Call in `/usr/share/chatctrl`.
+- **clockctrl** switches on its wake helper for every person with a home in `/home`: `clockctrl-wake@<user>.path` wakes the phone from suspend for the next alarm. It only reads the time ClockCtrl writes to `~/.local/state/clockctrl/wake-at`. Off: `sudo systemctl disable --now clockctrl-wake@$USER.path`.
+- **ntfyctrl** brings the `ntfyctrl.service` user service; NtfyCtrl's own switch turns starting at login on or off.
+- **linkctrl** brings `sudo linkctrl-firewall open | close` for KDE Connect's ports (1714–1764).
+- **sendctrl** brings `sudo sendctrl-firewall open PORT | close` for a LocalSend port other than 53317 (which postmarketOS opens already).
+
+## Moving from install.sh
+
+Apps installed with an app's `install.sh` live in `~/.local`. After installing the package, remove that copy so the app is there once, for example for FilesCtrl:
+
+```sh
+rm -f ~/.local/bin/filesctrl ~/.local/share/applications/com.vknxworks.FilesCtrl*.desktop ~/.local/share/icons/hicolor/256x256/apps/com.vknxworks.FilesCtrl.png
+```
+
+Your settings and data (`~/.config/<app>`, `~/.local/share/<app>`, the keyring) stay. An app's "Run in the background" switch writes its autostart entry again with the new path the next time you turn it off and on.
+
+## How it is built
+
+`build.sh` runs on a PC (x86_64 Linux, no root): for every app it takes the latest GitHub release, checks its SHA-256, packages it with `abuild` inside an Alpine build root under bubblewrap, signs the packages and the index with the repository key, and with `--publish` puts the result on the `gh-pages` branch, which GitHub Pages serves. The apps themselves are built from source in their own repositories.
+
+The private signing key never leaves the maintainer's PC and is not in this repository.
+
+## Licence
+
+GPL-3.0. Every app keeps its own licence, shipped in `/usr/share/licenses/<package>/`.

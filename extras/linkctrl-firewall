@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# linkctrl-firewall: opens or closes the KDE Connect ports (1714-1764, UDP and TCP) that LinkCtrl
+# needs, in postmarketOS' firewall. Run with sudo:  sudo linkctrl-firewall open | close
+set -eu
+RULE=/etc/nftables.d/60_linkctrl.nft
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo linkctrl-firewall ${1:-open}" >&2; exit 1; }
+reload_fw() {
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active -q nftables; then systemctl reload nftables || systemctl restart nftables
+    elif command -v rc-service >/dev/null 2>&1; then rc-service nftables reload
+    else nft -f /etc/nftables.nft; fi
+}
+case "${1:-}" in
+open)
+    printf '#!/usr/sbin/nft -f\n# KDE Connect (LinkCtrl), written by linkctrl-firewall\ntable inet filter {\n\tchain input {\n\t\tudp dport 1714-1764 accept comment "kdeconnect discovery"\n\t\ttcp dport 1714-1764 accept comment "kdeconnect links and transfers"\n\t}\n}\n' > "$RULE"
+    chmod 644 "$RULE"; reload_fw; echo "KDE Connect ports are open." ;;
+close)
+    rm -f "$RULE"; reload_fw; echo "KDE Connect ports are closed." ;;
+*)
+    echo "Usage: sudo linkctrl-firewall open | close" >&2; exit 2 ;;
+esac

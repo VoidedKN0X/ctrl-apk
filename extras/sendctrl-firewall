@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# sendctrl-firewall: postmarketOS' firewall opens LocalSend's port 53317 already. For a different
+# port in SendCtrl's settings:  sudo sendctrl-firewall open PORT | close
+set -eu
+RULE=/etc/nftables.d/60_sendctrl.nft
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo sendctrl-firewall $*" >&2; exit 1; }
+reload_fw() {
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active -q nftables; then systemctl reload nftables || systemctl restart nftables
+    elif command -v rc-service >/dev/null 2>&1; then rc-service nftables reload
+    else nft -f /etc/nftables.nft; fi
+}
+case "${1:-}" in
+open)
+    P=${2:-}
+    case $P in ''|*[!0-9]*) echo "Usage: sudo sendctrl-firewall open PORT" >&2; exit 2 ;; esac
+    printf '#!/usr/sbin/nft -f\n# SendCtrl (LocalSend) on a custom port, written by sendctrl-firewall\ntable inet filter {\n\tchain input {\n\t\tudp dport %s accept comment "sendctrl discovery"\n\t\ttcp dport %s accept comment "sendctrl file transfer"\n\t}\n}\n' "$P" "$P" > "$RULE"
+    chmod 644 "$RULE"; reload_fw; echo "Port $P is open." ;;
+close)
+    rm -f "$RULE"; reload_fw; echo "SendCtrl's custom port is closed." ;;
+*)
+    echo "Usage: sudo sendctrl-firewall open PORT | close" >&2; exit 2 ;;
+esac
