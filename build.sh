@@ -150,10 +150,17 @@ install_scripts() {
 #!/bin/sh
 # Switch on ClockCtrl's wake helper (wakes the phone from suspend for alarms) for every person
 # with a home in /home. It only reads the time ClockCtrl writes to ~/.local/state/clockctrl/wake-at.
+# A preset names the instances too: postmarketOS applies presets to newly installed units after
+# this script, and without one it would switch the helper straight off again.
+users=$(getent passwd | while IFS=: read -r u _ uid _ _ home _; do
+	[ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ "$home" = "/home/$u" ] && printf '%s ' "$u"
+done)
+[ -n "$users" ] || exit 0
+mkdir -p /etc/systemd/system-preset
+printf '# Written by the clockctrl package: its wake helper for these people.\nenable clockctrl-wake@.path %s\n' "$users" > /etc/systemd/system-preset/80-clockctrl-wake.preset
 [ -d /run/systemd/system ] || exit 0
 systemctl daemon-reload 2>/dev/null
-getent passwd | while IFS=: read -r u _ uid _ _ home _; do
-	[ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ "$home" = "/home/$u" ] || continue
+for u in $users; do
 	systemctl enable --now "clockctrl-wake@$u.path" >/dev/null 2>&1 || true
 done
 exit 0
@@ -166,6 +173,7 @@ for f in /etc/systemd/system/paths.target.wants/clockctrl-wake@*.path; do
 	systemctl disable --now "$(basename "$f")" >/dev/null 2>&1 || true
 done
 systemctl stop clockctrl-wakeup.timer 2>/dev/null || true
+rm -f /etc/systemd/system-preset/80-clockctrl-wake.preset
 exit 0
 EOF
     cp "$2/$3.post-install" "$2/$3.post-upgrade"
