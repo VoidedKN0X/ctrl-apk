@@ -364,7 +364,11 @@ if [ -n "$old" ]; then
     mkdir -p "$as/old" && tar -xzf "$old" -C "$as/old" --no-same-owner usr 2>/dev/null || true
     [ ! -d "$as/old/usr/share/swcatalog" ] || oldsum=$(catsum "$as/old/usr/share/swcatalog")
 fi
-if [ "$oldsum" != "$sum" ]; then
+# apk 3 fetches "noarch" packages from a noarch/ folder this repository doesn't have: an old
+# noarch catalog package is rebuilt as aarch64 even when the catalog itself didn't change.
+oldnoarch=0
+[ -z "$old" ] || ! tar -xzOf "$old" .PKGINFO 2>/dev/null | grep -q '^arch = noarch' || oldnoarch=1
+if [ "$oldsum" != "$sum" ] || [ "$oldnoarch" = 1 ]; then
     gzip -9n "$cat_xml"
     tar -czf "$as/ctrl-appstream.tar.gz" -C "$as/out/usr/share" swcatalog
     av=$(date -u +%Y%m%d) ar=0
@@ -379,7 +383,7 @@ pkgver=$av
 pkgrel=$ar
 pkgdesc="AppStream catalog of the Ctrl apps, so GNOME Software lists them"
 url="https://github.com/$OWNER/ctrl-apk"
-arch="noarch"
+arch="aarch64"
 license="CC0-1.0"
 options="!check !strip !tracedeps"
 source="ctrl-appstream.tar.gz"
