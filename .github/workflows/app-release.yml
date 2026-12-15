@@ -96,7 +96,7 @@ jobs:
         # Actions run on the Ubuntu host; every build step runs in this container (checkout = /src).
         run: |
           docker run -d --name alpine -v "$GITHUB_WORKSPACE:/src" -w /src \
-            -e CHATCTRL_SYSROOT=/ -e CARGO_TERM_COLOR=always \
+            -e CHATCTRL_SYSROOT=/ -e CAMERACTRL_LIBCAMERA=/ -e CARGO_TERM_COLOR=always \
             "$ALPINE_IMAGE" sleep infinity
 
       - name: Install the build tools and libraries
@@ -107,8 +107,12 @@ jobs:
         run: |
           docker exec -e PACKAGES -e RUST_VERSION alpine sh -euc '
             apk upgrade -q --no-cache
-            apk add -q --no-cache bash git curl tar zstd gcc musl-dev linux-headers clang lld llvm pkgconf \
-              gtk4.0-dev libadwaita-dev rustup $PACKAGES
+            # shellcheck disable=SC2086
+            if ! apk add -q --no-cache bash git curl tar zstd gcc g++ musl-dev linux-headers clang lld llvm pkgconf \
+                gtk4.0-dev libadwaita-dev rustup $PACKAGES; then
+              echo "::error title=Alpine edge packages::apk could not install the build packages. If it says a so: library is missing, Alpine edge is in the middle of a library transition (its packages are being rebuilt): run this again later."
+              exit 1
+            fi
             rustup-init -y -q --profile minimal --default-toolchain "$RUST_VERSION"
             git config --global --add safe.directory /src
             . /root/.cargo/env && rustc --version && cat /etc/alpine-release'
