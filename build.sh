@@ -200,6 +200,9 @@ for app in $APPS; do
     [ -n "$pkg" ] || { echo "${app}Ctrl: no package name yet, skipped" >&2; continue; }
     tag=$(gh release view -R "$OWNER/$repo" --json tagName -q .tagName) || { echo "$repo: no release, skipped" >&2; continue; }
     ver=${tag#v}
+    # The release's tag, the program name and the description end up in the APKBUILD, which abuild
+    # runs as shell code with the signing key at hand: only plain values may get there.
+    [[ $ver =~ ^[0-9][0-9a-z._]*$ ]] || { echo "$repo: odd release tag '$tag', skipped" >&2; continue; }
     rel=0
     [ ! -f "$HERE/pkgrel.conf" ] || rel=$(awk -v p="$pkg" -v v="$ver" '$1==p && $2==v {print $3}' "$HERE/pkgrel.conf" | tail -1)
     rel=${rel:-0}
@@ -225,7 +228,8 @@ for app in $APPS; do
 
     main=$(tar -tzf "$d/$tgz" | grep -E "/com\.vknxworks\.${app}Ctrl\.desktop$" | head -1)
     bin=$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' <(tar -xzOf "$d/$tgz" "$main") | head -1)
-    desc=$(sed -n 's/^Comment=//p' <(tar -xzOf "$d/$tgz" "$main") | head -1)
+    desc=$(sed -n 's/^Comment=//p' <(tar -xzOf "$d/$tgz" "$main") | head -1 | tr -d '"$`\\')
+    [[ $bin =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "$pkg: odd program name '$bin' in the release" >&2; exit 1; }
     scripts=$(install_scripts "$app" "$d" "$pkg")
     {
         cat <<EOF
@@ -233,7 +237,7 @@ for app in $APPS; do
 pkgname=$pkg
 pkgver=$ver
 pkgrel=$rel
-pkgdesc="${app}Ctrl: ${desc//\"/\\\"}"
+pkgdesc="${app}Ctrl: $desc"
 url="https://github.com/$OWNER/$repo"
 arch="aarch64"
 license="GPL-3.0-only"
