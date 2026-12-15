@@ -44,7 +44,7 @@ Sky Sum Synapse Tapo True Tube Vault Wrt"
 APPS=${CTRL_APPS:-$APPS_ALL}
 pkgname_of() {
     case $1 in
-        Camera) echo "${CAMERA_PKG:-}" ;;   # Alpine already has a different package called cameractrl
+        Camera) echo camctrl ;;   # Alpine already has a different package called cameractrl
         *) echo "$1ctrl" | tr A-Z a-z ;;
     esac
 }
