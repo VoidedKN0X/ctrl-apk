@@ -86,8 +86,11 @@ jobs:
           CARGO_ARGS: ${{ inputs.cargo-args }}
         run: |
           docker exec -e CARGO_ARGS alpine sh -euc '. /root/.cargo/env
+            # The test hooks (a "testhooks" feature, never in a release build) are on, as for
+            # "cargo test --features testhooks" on the PC: several tests need them.
+            HOOKS=""; grep -q "^testhooks *=" Cargo.toml && HOOKS="--features testhooks"
             # shellcheck disable=SC2086
-            cargo build --locked $CARGO_ARGS 2>&1 | tee /tmp/build.log
+            cargo build --locked $CARGO_ARGS $HOOKS 2>&1 | tee /tmp/build.log
             n=$(grep -c "^warning" /tmp/build.log || true)
             echo "Compiler warnings: $n"'
 
@@ -99,8 +102,9 @@ jobs:
         run: |
           set -o pipefail
           docker exec -e CARGO_ARGS -e TEST_ARGS alpine sh -euc '. /root/.cargo/env
+            HOOKS=""; grep -q "^testhooks *=" Cargo.toml && HOOKS="--features testhooks"
             # shellcheck disable=SC2086
-            cargo test --locked $CARGO_ARGS -- $TEST_ARGS' 2>&1 | tee test.log
+            cargo test --locked $CARGO_ARGS $HOOKS -- $TEST_ARGS' 2>&1 | tee test.log
           # One line for the run's summary page: passed, failed, ignored over all test binaries.
           sed 's/\x1b\[[0-9;]*m//g' test.log | awk '/^test result:/ { p += $4; f += $6; i += $8 }
             END { printf "Tests: %d passed, %d failed, %d ignored\n", p, f, i }' | tee -a "$GITHUB_STEP_SUMMARY"
