@@ -187,7 +187,9 @@ setup_root() {
     tar -xzf "$CACHE/$v" -C "$ROOT" && rm "$CACHE/$v"
     printf 'https://dl-cdn.alpinelinux.org/alpine/edge/main\nhttps://dl-cdn.alpinelinux.org/alpine/edge/community\n' > "$ROOT/etc/apk/repositories"
     mkdir -p "$WORK" "$SITE"
-    in_alpine 'apk add -q abuild pax-utils zstd tar'
+    # No install scripts: they only add the abuild group and busybox links (the root already has
+    # them), and apk can't run them under bubblewrap on GitHub's Ubuntu runners.
+    in_alpine 'apk add -q --no-scripts abuild pax-utils zstd tar'
 }
 
 # ------------------------------------------------------------------ build
