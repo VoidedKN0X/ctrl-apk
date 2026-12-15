@@ -232,7 +232,9 @@ jobs:
 
       - name: Attest build provenance
         # Proves the tarball was built by this workflow from the tagged commit:
-        #   gh attestation verify <tarball> -R <owner>/<App>Ctrl-Linux
+        #   gh attestation verify <tarball> -R <owner>/<App>Ctrl-Linux \
+        #     --signer-workflow <owner>/ctrl-apk/.github/workflows/app-release.yml
+        # (the signer is this shared workflow, so -R alone doesn't match it).
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: out/*.tar.gz

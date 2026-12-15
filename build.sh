@@ -261,10 +261,12 @@ for app in $APPS; do
     gh release download "$tag" -R "$OWNER/$repo" -p "$tgz" -p "$tgz.sha256" -D "$d"
     (cd "$d" && [ "$(cut -d' ' -f1 "$tgz.sha256")" = "$(sha256sum "$tgz" | cut -d' ' -f1)" ]) || { echo "$pkg: checksum mismatch" >&2; exit 1; }
     rm "$d/$tgz.sha256"
-    # A release made by GitHub Actions must carry its build attestation from the app's repository
+    # A release made by GitHub Actions must carry its build attestation: built from the app's
+    # repository (-R) by the shared release workflow of this repository (--signer-workflow).
     # (built from that repository's code by its workflow). Releases made on the PC have none.
     if [ "$(gh release view "$tag" -R "$OWNER/$repo" --json author -q .author.login)" = "github-actions[bot]" ]; then
-        gh attestation verify "$d/$tgz" -R "$OWNER/$repo" >/dev/null || { echo "$pkg: build attestation doesn't verify" >&2; exit 1; }
+        gh attestation verify "$d/$tgz" -R "$OWNER/$repo" \
+            --signer-workflow "$OWNER/ctrl-apk/.github/workflows/app-release.yml" >/dev/null || { echo "$pkg: build attestation doesn't verify" >&2; exit 1; }
         echo "$tgz: build attestation verified"
     fi
     case $app in Link) cp "$HERE/extras/linkctrl-firewall" "$d/" ;; Send) cp "$HERE/extras/sendctrl-firewall" "$d/" ;; esac
