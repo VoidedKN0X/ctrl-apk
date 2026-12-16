@@ -4,8 +4,9 @@ name: Build and publish the repository
 # publishes it on the gh-pages branch (https://voidedkn0x.github.io/ctrl-apk).
 #
 # Started by each app's release workflow right after a release (app-release.yml, with the
-# CTRL_APK_DISPATCH token, which may only start workflows here), and every 30 minutes as a
-# fallback; it does nothing when no app has a new release.
+# CTRL_APK_DISPATCH token, which may only start workflows here); it does nothing when no app has
+# a new release. The schedule below is only a safety net: GitHub has never started it for this
+# repository so far, so nothing may depend on it.
 # To publish at once: gh workflow run publish.yml -R VoidedKN0X/ctrl-apk
 #
 #   build    runs build.sh: downloads the releases, checks their SHA-256 (and the GitHub build
