@@ -78,6 +78,10 @@ The apps are built from source by GitHub Actions in their own repositories, with
 
 `build.sh` still runs on a PC too (x86_64 Linux, no root, Alpine root under bubblewrap; `--publish` pushes to `gh-pages`), with the key in `~/.config/ctrl-apk/keys/`.
 
-## Licence
+## Security
+
+Found a security problem? Please don't open a public issue: [report it privately](https://github.com/VoidedKN0X/ctrl-apk/security/advisories/new). [SECURITY.md](SECURITY.md) says what counts and how the repository is protected.
+
+## License
 
 GPL-3.0. Every app keeps its own licence, shipped in `/usr/share/licenses/<package>/`.

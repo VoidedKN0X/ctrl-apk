@@ -53,7 +53,7 @@ Jelly Lijn Link Lumen Mail Maps Memo Navi Ntfy Paper Print Prox Recorder Reel Ri
 Sky Sum Synapse Tapo True Tube Vault Wrt"
 APPS=${CTRL_APPS:-$APPS_ALL}
 # Apps that left the series: their packages are taken out of the repository at the next publish.
-REMOVED_PKGS="redctrl"
+REMOVED_PKGS=""
 pkgname_of() {
     case $1 in
         Camera) echo camctrl ;;   # Alpine already has a different package called cameractrl
