@@ -49,9 +49,11 @@ done
 
 # App (repo <App>Ctrl-Linux) and its package name.
 APPS_ALL="Ad Arr Ask Auth Bin Camera Chat Clock Cord Crafty Date Doc Files Flux Frigate Gallery Home Immich
-Jelly Lijn Link Lumen Mail Maps Memo Navi Ntfy Paper Print Prox Recorder Red Reel Ride Seerr Send
+Jelly Lijn Link Lumen Mail Maps Memo Navi Ntfy Paper Print Prox Recorder Reel Ride Seerr Send
 Sky Sum Synapse Tapo True Tube Vault Wrt"
 APPS=${CTRL_APPS:-$APPS_ALL}
+# Apps that left the series: their packages are taken out of the repository at the next publish.
+REMOVED_PKGS="redctrl"
 pkgname_of() {
     case $1 in
         Camera) echo camctrl ;;   # Alpine already has a different package called cameractrl
@@ -342,6 +344,8 @@ EOF
 done
 
 # ------------------------------------------------------------------ the AppStream catalog
+for p in $REMOVED_PKGS; do rm -f "$SITE/aarch64/$p"-[0-9]*.apk; done
+
 # ctrl-appstream: the catalog of every app in the repository, made by appstreamcli compose from the
 # packages' own metainfo, desktop entries and icons, with <pkgname> added. It installs to
 # /usr/share/swcatalog (xml/ctrl-apk.xml.gz, icons/ctrl-apk/<size>/), where GNOME Software reads it;
