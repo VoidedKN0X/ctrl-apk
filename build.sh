@@ -344,7 +344,12 @@ EOF
 done
 
 # ------------------------------------------------------------------ the AppStream catalog
-for p in $REMOVED_PKGS; do rm -f "$SITE/aarch64/$p"-[0-9]*.apk; done
+for p in $REMOVED_PKGS; do
+    for f in "$SITE/aarch64/$p"-[0-9]*.apk; do
+        [ -e "$f" ] || continue
+        rm -f "$f"; built=$((built + 1))   # a removal is a change to publish too
+    done
+done
 
 # ctrl-appstream: the catalog of every app in the repository, made by appstreamcli compose from the
 # packages' own metainfo, desktop entries and icons, with <pkgname> added. It installs to
