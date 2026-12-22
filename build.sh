@@ -89,6 +89,7 @@ runtime_deps() {
         Red) echo "$base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4" ;;
         Reel) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav gst-plugins-rs-gtk4" ;;
         Ride) echo "$base gst-plugins-base" ;;
+        Tapo) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4" ;;  # the cameras' live picture (as FrigateCtrl)
         Tube) echo "$base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4 gst-plugins-rs-dav1d" ;;
         *) echo "$base" ;;
     esac
