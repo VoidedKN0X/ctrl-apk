@@ -82,6 +82,10 @@ The apps are built from source by GitHub Actions in their own repositories, with
 
 Found a security problem? Please don't open a public issue: [report it privately](https://github.com/VoidedKN0X/ctrl-apk/security/advisories/new). [SECURITY.md](SECURITY.md) says what counts and how the repository is protected.
 
+## Support the project
+
+The Ctrl apk repository is free and open source. If it's useful to you, you can support development on [GitHub Sponsors](https://github.com/sponsors/VoidedKN0X). Bugs and ideas are welcome in the [issue tracker](https://github.com/VoidedKN0X/ctrl-apk/issues). Starring the repo helps too.
+
 ## License
 
 GPL-3.0. Every app keeps its own licence, shipped in `/usr/share/licenses/<package>/`.
