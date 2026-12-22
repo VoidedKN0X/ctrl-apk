@@ -73,14 +73,14 @@ runtime_deps() {
         Clock) echo "$base gst-plugins-base gst-plugins-good wireplumber feedbackd" ;;
         Cord) echo "$base gst-plugins-good gst-libav" ;;
         Date) echo "$base evolution-data-server" ;;
-        Files) echo "$base gvfs gvfs-smb gvfs-dav gvfs-mtp glycin-loaders-all gst-plugins-base gst-plugins-good" ;;
+        Files) echo "$base gvfs gvfs-dav gvfs-mtp glycin-loaders-all gst-plugins-base gst-plugins-good" ;;  # gvfs-smb (22 MB with Samba) is optional: the server form says how to add it
         Frigate) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4" ;;
         Gallery) echo "$base glycin-loaders-all gst-plugins-base gst-plugins-good gst-plugins-rs-gtk4 gst-libav" ;;
         Jelly) echo "$base gst-plugins-good gst-plugins-bad gst-libav" ;;
         Lijn|Sky) echo "$base geoclue" ;;
         Link) echo "$base wl-clipboard" ;;
         Lumen) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly" ;;
-        Maps) echo "$base geoclue espeak-ng" ;;
+        Maps) echo "$base geoclue" ;;  # espeak-ng (18 MB) is optional: Settings says how to add a voice
         Memo) echo "$base gst-plugins-base gst-plugins-good" ;;
         Navi) echo "$base gst-plugins-base gst-plugins-good gst-libav" ;;
         Paper) echo "$base gst-plugins-good gst-plugins-bad gst-plugin-pipewire" ;;
