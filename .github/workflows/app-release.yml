@@ -199,9 +199,10 @@ jobs:
           echo "$BUILT_SHA256  $FILE" > "$FILE.sha256"
 
       - name: Write the release notes
-        # Same notes as the previous release, with the new version and SHA-256, and as the last
-        # paragraph the message of the commit that bumped the version (its body, else its subject
-        # after the colon; "**Fixed:** " is added unless it starts with its own "**Label:**").
+        # Same page as the previous release up to its SHA-256 (what comes after it was only about that
+        # release), with the new version and SHA-256, and as the last paragraph the message of the
+        # commit that bumped the version (its body, else its subject after the colon; "**Fixed:** "
+        # is added unless it starts with its own "**Label:**").
         env:
           GH_TOKEN: ${{ github.token }}
           APP: ${{ needs.version.outputs.app }}
@@ -215,7 +216,8 @@ jobs:
             old=${prev#v}
             gh release view "$prev" -R "$GITHUB_REPOSITORY" --json body -q .body \
               | sed -E '/^\*\*(Fixed|New|Changed):\*\*/d' \
-              | sed "s/${old//./\\.}/$VERSION/g; s/^SHA-256: .*/SHA-256: \`$SHA256\`/" | cat -s > "$notes"
+              | sed "s/${old//./\\.}/$VERSION/g; s/^SHA-256: .*/SHA-256: \`$SHA256\`/" \
+              | awk '!sum { print } /^SHA-256: / { sum = 1 }' | cat -s > "$notes"
           else
             printf '**%s for Linux %s**\n' "$APP" "$VERSION" > "$notes"
           fi
