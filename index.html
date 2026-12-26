@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ctrl apps for postmarketOS</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1.2rem;line-height:1.5;background:#111;color:#eee}
+code,pre{font-family:ui-monospace,monospace;background:#222;border-radius:8px}
+pre{padding:1rem;overflow-x:auto}code{padding:.1rem .3rem}a{color:#9cf}
+</style>
+</head>
+<body>
+<h1>Ctrl apps for postmarketOS</h1>
+<p>An apk repository with the Ctrl series' Linux phone apps (aarch64, postmarketOS / Alpine edge with Phosh).</p>
+<h2>Add it to your phone</h2>
+<pre>sudo wget -O /etc/apk/keys/ctrl-apk-20261215.rsa.pub https://voidedkn0x.github.io/ctrl-apk/ctrl-apk-20261215.rsa.pub
+echo "https://voidedkn0x.github.io/ctrl-apk" | sudo tee -a /etc/apk/repositories
+sudo apk update</pre>
+<p>Key SHA-256: <code>507006e1249ebca038d0ce6562b9aba120b4163e2dd911d864280a8d43cdf86f</code></p>
+<h2>Install apps</h2>
+<pre>sudo apk add filesctrl docctrl clockctrl
+apk search -d ctrl</pre>
+<p>More: <a href="https://github.com/VoidedKN0X/ctrl-apk">github.com/VoidedKN0X/ctrl-apk</a></p>
+</body>
+</html>
