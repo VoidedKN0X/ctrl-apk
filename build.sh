@@ -76,7 +76,7 @@ runtime_deps() {
         Files) echo "$base gvfs gvfs-dav gvfs-mtp glycin-loaders-all gst-plugins-base gst-plugins-good" ;;  # gvfs-smb (22 MB with Samba) is optional: the server form says how to add it
         Frigate) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4" ;;
         Gallery) echo "$base glycin-loaders-all gst-plugins-base gst-plugins-good gst-plugins-rs-gtk4 gst-libav" ;;
-        Jelly) echo "$base gst-plugins-good gst-plugins-bad gst-libav" ;;
+        Jelly) echo "$base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4" ;;
         Lijn|Sky) echo "$base geoclue" ;;
         Link) echo "$base wl-clipboard" ;;
         Lumen) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly" ;;
