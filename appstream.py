@@ -31,6 +31,7 @@ def notes(body):
         text = m.group(2)
         text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
         text = text.replace('**', '').replace('`', '').strip()
+        text = re.sub(r'\bhttps?://', '', text)   # AppStream allows no web address in a description
         if text:
             out.append(text[0].upper() + text[1:])
     return out

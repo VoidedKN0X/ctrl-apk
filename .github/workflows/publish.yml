@@ -16,6 +16,8 @@ name: Build and publish the repository
 #            this repository, only Alpine's abuild-sign and apk: replaces the throwaway signatures
 #            with the repository key's, then checks every package and the index with apk verify.
 #   publish  attests the packages and the index and puts them on gh-pages.
+#   problems only when something is wrong with an app's description or with the app catalog: ends
+#            the run with an error, after everything that could be published is.
 on:
   schedule:
     - cron: "*/30 * * * *"
@@ -46,6 +48,7 @@ jobs:
       contents: read
     outputs:
       built: ${{ steps.build.outputs.built }}
+      problems: ${{ steps.build.outputs.problems }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -228,3 +231,21 @@ jobs:
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
             push -qf "https://github.com/$GITHUB_REPOSITORY.git" gh-pages
           echo "::notice title=Published::https://voidedkn0x.github.io/ctrl-apk"
+
+  problems:
+    name: No problems with the descriptions and the app catalog
+    needs: [build, sign, publish]
+    # Also when nothing was new, so that sign and publish were skipped; but a run by the timer with
+    # nothing new stays green (the build job's warning tells it), or a lasting fault would send a
+    # mail every half hour.
+    if: always() && needs.build.outputs.problems != '' && (github.event_name != 'schedule' || needs.build.outputs.built != '0')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Say what is wrong
+        env:
+          PROBLEMS: ${{ needs.build.outputs.problems }}
+          PUBLISHED: ${{ needs.publish.result }}
+        run: |
+          echo "::error title=Apps published, but not everything is right::Publishing: $PUBLISHED. $PROBLEMS"
+          exit 1

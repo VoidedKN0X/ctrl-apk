@@ -86,7 +86,6 @@ runtime_deps() {
         Paper) echo "$base gst-plugins-good gst-plugins-bad gst-plugin-pipewire" ;;
         Print) echo "$base gst-plugins-base gst-plugins-good gst-plugins-rs-gtk4 gst-plugin-pipewire gst-libav" ;;
         Recorder) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav gst-plugin-pipewire" ;;
-        Red) echo "$base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4" ;;
         Reel) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav gst-plugins-rs-gtk4" ;;
         Ride) echo "$base gst-plugins-base" ;;
         Tapo) echo "$base gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav gst-plugins-rs-gtk4" ;;  # the cameras' live picture (as FrigateCtrl)
@@ -209,13 +208,20 @@ setup_root() {
     # them), and apk can't run them under bubblewrap on GitHub's Ubuntu runners.
     in_alpine 'apk add -q --no-scripts abuild pax-utils zstd tar'
 }
+# What went wrong with the metainfo or the catalog. The apps are published all the same (a release
+# must not wait for its description), but the run ends with an error that says so: a warning in the
+# log of a green run is read by nobody.
+PROBLEMS=""
+problem() { echo "PROBLEM: $1" >&2; [ -z "${GITHUB_OUTPUT:-}" ] || echo "::warning title=Publishing::$1"; PROBLEMS="$PROBLEMS${PROBLEMS:+; }$1"; }
+
 # appstreamcli (validate, compose) for the metainfo and the catalog: Alpine's in the build root, or
 # this machine's when Alpine's can't be installed (edge is sometimes mid-rebuild). Without either,
-# metainfo is packaged unchecked and the published catalog package is kept as it is.
+# metainfo is packaged unchecked and the published catalog package is kept as it is: a problem.
+# No install scripts, as for the other tools. vips-jxl: compose reads the icons with libvips and
+# doesn't start without its JPEG XL part, which the package doesn't ask for.
 AS_IN_ROOT=0 AS_OK=1 AS_PNG=""
 ensure_appstream() {
-    if [ -x "$ROOT/usr/bin/appstreamcli" ] && [ -e "$ROOT/usr/lib/libappstream-compose.so.0" ] ||
-        in_alpine 'apk add -U -q appstream appstream-compose' >/dev/null 2>&1; then
+    if in_alpine 'apk add -U -q --no-scripts appstream appstream-compose vips-jxl && appstreamcli compose --help >/dev/null' >"$WORK/appstream-install.log" 2>&1; then
         AS_IN_ROOT=1 AS_PNG=--image-format=png
     elif command -v appstreamcli >/dev/null && appstreamcli compose --help >/dev/null 2>&1; then
         echo "(Alpine's appstreamcli can't be installed now; using this machine's)"
@@ -223,7 +229,8 @@ ensure_appstream() {
         ! appstreamcli compose --help 2>&1 | grep -q -- --image-format || AS_PNG=--image-format=png
     else
         AS_OK=0
-        echo "WARNING: no appstreamcli with compose (Alpine's can't be installed now): metainfo not checked, catalog not updated" >&2
+        cat "$WORK/appstream-install.log" >&2
+        problem "appstreamcli can't be installed: metainfo not checked, app catalog not updated"
     fi
 }
 # asc DIR ARGS: appstreamcli ARGS, run in $WORK/DIR (relative paths only)
@@ -283,7 +290,7 @@ for app in $APPS; do
     fi
     if [ -s "$d/$mi" ]; then
         gh api "repos/$OWNER/$repo/releases?per_page=100" | python3 -I "$HERE/appstream.py" releases "$d/$mi" "$ver" "https://github.com/$OWNER/$repo"
-        [ "$AS_OK" = 0 ] || asc "$pkg" validate --no-net --no-color "$mi" ">/dev/null" || { asc "$pkg" validate --no-net "$mi"; echo "$pkg: metainfo not valid" >&2; exit 1; }
+        [ "$AS_OK" = 0 ] || asc "$pkg" validate --no-net --no-color "$mi" ">/dev/null" || { asc "$pkg" validate --no-net --no-color "$mi" || true; problem "$pkg $ver: metainfo not valid"; }
     else
         rm -f "$d/$mi"; echo "$pkg: no AppStream metainfo" >&2
     fi
@@ -369,10 +376,20 @@ for f in "$SITE"/aarch64/*.apk; do
         [ -e "$m" ] && pairs="$pairs $(basename "$m" .metainfo.xml)=$p"
     done
 done
-asc appstream compose --no-color --no-net --origin=ctrl-apk $AS_PNG --result-root=out --hints-dir=hints "units/*" ">compose.log 2>&1" || { cat "$as/compose.log"; exit 1; }
 cat_xml=$as/out/usr/share/swcatalog/xml/ctrl-apk.xml
-gunzip -f "$cat_xml.gz"
-python3 -I "$HERE/appstream.py" pkgnames "$cat_xml" ctrl-apk $pairs
+cat_ok=1
+asc appstream compose --no-color --no-net --origin=ctrl-apk $AS_PNG --result-root=out --hints-dir=hints "units/*" ">compose.log 2>&1" &&
+    gunzip -f "$cat_xml.gz" && python3 -I "$HERE/appstream.py" pkgnames "$cat_xml" ctrl-apk $pairs || cat_ok=0
+# Every app has to be in it, with its icons: compose leaves out what it can't read.
+for q in $pairs; do
+    [ "$cat_ok" = 1 ] || break
+    grep -q "<id>${q%%=*}</id>" "$cat_xml" && [ -s "$as/out/usr/share/swcatalog/icons/ctrl-apk/64x64/${q%%=*}.png" ] &&
+        [ -s "$as/out/usr/share/swcatalog/icons/ctrl-apk/128x128/${q%%=*}.png" ] || { echo "${q#*=}: missing in the catalog, or without icon" >&2; cat_ok=0; }
+done
+if [ "$cat_ok" = 0 ]; then
+    cat "$as/compose.log" >&2 || true
+    problem "the app catalog can't be made: the published one stays"
+else
 grep -c '<component ' "$cat_xml" | xargs -I{} echo "== AppStream catalog: {} apps"
 grep -E '^ *[EW]:' "$as/compose.log" >&2 || true   # compose's errors and warnings, if any
 # Compared with the catalog in the published package (so it also works on a fresh CI machine).
@@ -423,14 +440,17 @@ EOF
     built=$((built + 1))
 fi
 fi
+fi
 rm -rf "$as"
 
 # The index, signed; rebuilt every run so it always matches the folder.
 in_alpine "cd /site/aarch64 && rm -f APKINDEX.tar.gz && apk index -q --no-warnings -d 'Ctrl apps for postmarketOS' -o APKINDEX.tar.gz *.apk && abuild-sign -q -k /keys/$KEY -p $KEY.pub APKINDEX.tar.gz"
 echo "== $built package(s) built; $(ls "$SITE"/aarch64/*.apk | wc -l) in the repository"
-[ -z "${GITHUB_OUTPUT:-}" ] || echo "built=$built" >> "$GITHUB_OUTPUT"
+[ -z "${GITHUB_OUTPUT:-}" ] || { echo "built=$built"; echo "problems=$PROBLEMS"; } >> "$GITHUB_OUTPUT"
+# On GitHub the workflow's last job ends the run with an error, after publishing; here this script does.
+finish() { [ -z "$PROBLEMS" ] || [ -n "${GITHUB_OUTPUT:-}" ] || { echo "== Done, but: $PROBLEMS" >&2; exit 3; }; exit 0; }
 
-[ "$PUBLISH" = 1 ] || exit 0
+[ "$PUBLISH" = 1 ] || finish
 
 # ------------------------------------------------------------------ publish
 # gh-pages holds only the current files (one commit, replaced every time), so the repository's
@@ -450,3 +470,4 @@ touch "$pub/.nojekyll"
 )
 rm -rf "$pub"
 echo "== Published"
+finish
