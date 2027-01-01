@@ -108,11 +108,16 @@ EOF
         Clock) cat <<'EOF'
 	install -Dm755 wake/clockctrl-wake "$pkgdir"/usr/libexec/clockctrl-wake
 	sed -e 's#@STATE@#/home/%i/.local/state/clockctrl#' -e 's#^Unit=clockctrl-wake.service#Unit=clockctrl-wake@%i.service#' \
+		-e 's#^Wants=clockctrl-wake.service#Wants=clockctrl-wake@%i.service#' \
 		-e 's#^\# next alarm. Installed by install.sh.*#\# next alarm. From the clockctrl package: one instance per user, clockctrl-wake@USER.path.#' \
 		-e '/^\# Installed by install.sh/d' -e '/removed by install.sh/d' \
 		wake/clockctrl-wake.path.in > clockctrl-wake@.path
 	sed -e 's#^ExecStart=.*#ExecStart=/usr/libexec/clockctrl-wake --user %i#' wake/clockctrl-wake.service.in > clockctrl-wake@.service
 	install -Dm644 -t "$pkgdir"/usr/lib/systemd/system clockctrl-wake@.path clockctrl-wake@.service
+	install -Dm644 wake/clockctrl.tmpfiles "$pkgdir"/usr/lib/tmpfiles.d/clockctrl.conf
+	install -Dm755 clockctrl-login "$pkgdir"/usr/bin/clockctrl-login
+	install -Dm644 -t "$pkgdir"/usr/lib/systemd/user login/clockctrl-login.service
+	install -Dm644 -t "$pkgdir"/usr/lib/systemd/user/gnome-session@phrog.target.d login/clockctrl.conf
 EOF
         ;;
         Flux) cat <<'EOF'
@@ -162,8 +167,12 @@ mkdir -p /etc/systemd/system-preset
 printf '# Written by the clockctrl package: its wake helper for these people.\nenable clockctrl-wake@.path %s\n' "$users" > /etc/systemd/system-preset/80-clockctrl-wake.preset
 [ -d /run/systemd/system ] || exit 0
 systemctl daemon-reload 2>/dev/null
+# The folders in which the next alarms are handed to the login screen (at every start systemd makes them itself).
+systemd-tmpfiles --create clockctrl.conf >/dev/null 2>&1 || true
 for u in $users; do
 	systemctl enable --now "clockctrl-wake@$u.path" >/dev/null 2>&1 || true
+	# In an update the old one is still running, and it doesn't know the new file yet.
+	systemctl restart "clockctrl-wake@$u.path" >/dev/null 2>&1 || true
 done
 exit 0
 EOF
@@ -176,6 +185,9 @@ for f in /etc/systemd/system/paths.target.wants/clockctrl-wake@*.path; do
 done
 systemctl stop clockctrl-wakeup.timer 2>/dev/null || true
 rm -f /etc/systemd/system-preset/80-clockctrl-wake.preset
+rm -rf /run/clockctrl
+# The one at the login screen, when nobody has logged in yet (it puts the volume back and ends).
+pkill -x clockctrl-login 2>/dev/null || true
 exit 0
 EOF
     cp "$2/$3.post-install" "$2/$3.post-upgrade"
